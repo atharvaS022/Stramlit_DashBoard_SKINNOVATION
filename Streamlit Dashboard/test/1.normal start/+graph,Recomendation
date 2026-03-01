@@ -1,0 +1,181 @@
+import streamlit as st
+from flask import Flask, request
+import threading
+import time
+from streamlit_autorefresh import st_autorefresh
+import pandas as pd
+import altair as alt
+
+# ------------------ SHARED STATE ------------------
+if "state" not in st.session_state:
+    st.session_state.state = {
+        "command": "idle",        # idle / start
+        "live": 0,               # live sensor value
+        "final": 0,              # averaged value
+        "skin": "Waiting",       # Dry / Normal / Oily
+        "start_time": None,      # timer start
+        "graph": []              # live graph points
+    }
+
+state = st.session_state.state
+
+# ------------------ FLASK SERVER ------------------
+flask_app = Flask(__name__)
+
+@flask_app.route("/command")
+def command():
+    return state["command"]
+
+@flask_app.route("/update")
+def update():
+    value = int(request.args.get("value"))
+    mode = request.args.get("mode")
+
+    if mode == "live":
+        state["live"] = value
+        state["graph"].append(value)
+        state["graph"] = state["graph"][-60:]
+
+        if state["start_time"] is None:
+            state["start_time"] = time.time()
+
+    elif mode == "final":
+        state["final"] = value
+        state["skin"] = request.args.get("skin")
+        state["start_time"] = None
+        state["command"] = "idle"
+
+    return "OK"
+
+def run_flask():
+    flask_app.run(host="0.0.0.0", port=5000)
+
+threading.Thread(target=run_flask, daemon=True).start()
+
+# ------------------ AUTO REFRESH ------------------
+st_autorefresh(interval=500, key="refresh")
+
+# ------------------ STREAMLIT UI ------------------
+st.set_page_config(page_title="Skin Moisture Dashboard", layout="centered")
+st.title("💧 Skin Moisture Detection System")
+
+# ------------------ CONTROL BUTTONS ------------------
+col1, col2 = st.columns(2)
+
+with col1:
+    if st.button("▶️ Start Scan"):
+        state["command"] = "start"
+        state["graph"] = []
+        state["final"] = 0
+        state["skin"] = "Waiting"
+        state["start_time"] = None
+
+with col2:
+    if st.button("🔁 Restart"):
+        state["command"] = "start"
+        state["live"] = 0
+        state["final"] = 0
+        state["skin"] = "Waiting"
+        state["graph"] = []
+        state["start_time"] = None
+
+st.divider()
+
+# ------------------ LIVE VALUE ------------------
+st.metric("Live Moisture Value", state["live"])
+
+# ------------------ COUNTDOWN TIMER ------------------
+if state["start_time"]:
+    elapsed = time.time() - state["start_time"]
+    remaining = max(0, 15 - int(elapsed))
+    st.subheader(f"⏱️ Time Remaining: {remaining} seconds")
+    st.progress(min(elapsed / 15, 1.0))
+else:
+    st.subheader("⏱️ Time Remaining: --")
+    st.progress(0.0)
+
+# ------------------ FINAL RESULT ------------------
+st.subheader("🧪 Final Skin Analysis")
+
+if state["skin"] == "Dry":
+    st.error("🔵 Dry Skin Detected")
+elif state["skin"] == "Normal":
+    st.success("🟢 Normal Skin Detected")
+elif state["skin"] == "Oily":
+    st.warning("🟡 Oily Skin Detected")
+else:
+    st.info("Waiting for scan...")
+
+st.metric("Final Averaged Value", state["final"])
+
+# ------------------ SKINCARE ADVICE ------------------
+st.subheader("🧴 Skincare Recommendation")
+
+if state["skin"] == "Dry":
+    st.write("""
+    • Use **deep hydrating moisturizers**  
+    • Avoid harsh cleansers  
+    • Apply **hyaluronic acid / ceramides**  
+    • Drink plenty of water
+    """)
+elif state["skin"] == "Normal":
+    st.write("""
+    • Maintain regular cleansing  
+    • Use **light moisturizer**  
+    • Apply sunscreen daily
+    """)
+elif state["skin"] == "Oily":
+    st.write("""
+    • Use **oil-free cleanser**  
+    • Avoid heavy creams  
+    • Use **salicylic acid or niacinamide**
+    """)
+
+# ------------------ LIVE GRAPH (COLOR ZONES) ------------------
+st.divider()
+st.subheader("📈 Live Moisture Graph (Color-Coded Zones)")
+
+if state["graph"]:
+    df = pd.DataFrame({
+        "Reading": list(range(len(state["graph"]))),
+        "Moisture": state["graph"]
+    })
+
+    zones = pd.DataFrame({
+        "ymin": [0, 1300, 2600],
+        "ymax": [1300, 2600, 4095],
+        "zone": ["Oily", "Normal", "Dry"]
+    })
+
+    zone_colors = {
+        "Oily": "#FFF3B0",     # Yellow
+        "Normal": "#C8F7C5",   # Green
+        "Dry": "#B3D9FF"       # Blue
+    }
+
+    background = alt.Chart(zones).mark_rect(opacity=0.35).encode(
+        y='ymin:Q',
+        y2='ymax:Q',
+        color=alt.Color(
+            'zone:N',
+            scale=alt.Scale(
+                domain=list(zone_colors.keys()),
+                range=list(zone_colors.values())
+            ),
+            legend=None
+        )
+    )
+
+    line = alt.Chart(df).mark_line(color="#1f77b4", strokeWidth=2).encode(
+        x="Reading",
+        y="Moisture"
+    )
+
+    chart = (background + line).properties(
+        width=700,
+        height=320
+    )
+
+    st.altair_chart(chart, use_container_width=True)
+else:
+    st.info("Graph will appear during scan")

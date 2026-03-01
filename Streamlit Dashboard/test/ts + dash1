@@ -1,0 +1,148 @@
+import streamlit as st
+import requests
+import pandas as pd
+import time
+from datetime import datetime, timezone
+
+# ================= ThingSpeak CONFIG =================
+CHANNEL_ID = "3230700"
+READ_API_KEY = "W5JUJ0Y2EB3LFM1B"
+
+BASE_URL = f"https://api.thingspeak.com/channels/{CHANNEL_ID}/feeds.json"
+
+# ================= Page Setup =================
+st.set_page_config(
+    page_title="Smart Skin Care Dashboard",
+    layout="centered"
+)
+
+st.title("🧴 Smart Skin Care Device Dashboard")
+st.caption("ESP32 + GSR + DHT22 + ThingSpeak")
+
+# ================= Session State =================
+if "running" not in st.session_state:
+    st.session_state.running = False
+
+# ================= Controls =================
+col1, col2 = st.columns(2)
+
+with col1:
+    if st.button("▶ Start"):
+        st.session_state.running = True
+
+with col2:
+    if st.button("⏸ Stop"):
+        st.session_state.running = False
+
+refresh_interval = st.selectbox(
+    "Refresh interval (seconds)",
+    [5, 10, 30],
+    index=1
+)
+
+# ================= Functions =================
+def fetch_data():
+    params = {
+        "api_key": READ_API_KEY,
+        "results": 10
+    }
+    r = requests.get(BASE_URL, params=params, timeout=5)
+    data = r.json()
+    if "feeds" not in data:
+        return []
+    return data["feeds"]
+
+def skin_status(gsr):
+    gsr = int(gsr)
+    if gsr < 1200:
+        return "Dry", "🔴", "Apply moisturizer and increase water intake"
+    elif gsr < 2500:
+        return "Normal", "🟢", "Skin condition is healthy"
+    else:
+        return "Oily", "🟡", "Use oil-control skin products"
+
+# ================= Dashboard =================
+placeholder = st.empty()
+
+while st.session_state.running:
+    feeds = fetch_data()
+
+    if not feeds:
+        st.error("🔴 Device Offline or No Data Received")
+        time.sleep(refresh_interval)
+        continue
+
+    latest = feeds[-1]
+
+    gsr = latest["field1"]
+    temp = latest["field2"]
+    hum = latest["field3"]
+    ts = pd.to_datetime(latest["created_at"])
+
+    # ================= Device Online Check =================
+    now = datetime.now(timezone.utc)
+    diff = (now - ts).total_seconds()
+
+    with placeholder.container():
+        if diff > 60:
+            st.error("🔴 Device Offline")
+        else:
+            st.success("🟢 Device Online")
+
+        # ================= Big Metric Cards =================
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("💧 GSR (Moisture)", gsr)
+        col2.metric("🌡 Temperature (°C)", temp)
+        col3.metric("💨 Humidity (%)", hum)
+
+        # ================= Skin Status =================
+        status, emoji, advice = skin_status(gsr)
+
+        st.markdown(
+            f"""
+            <div style="
+                padding:20px;
+                border-radius:15px;
+                background-color:#f2f4f8;
+                text-align:center;
+                font-size:22px;
+            ">
+            {emoji} <b>Skin Status:</b> {status}<br>
+            <small>{advice}</small>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        # ================= Alerts =================
+        if int(gsr) < 1200:
+            st.warning("⚠️ Skin moisture is very low")
+
+        if float(temp) > 35:
+            st.error("🔥 High temperature detected")
+
+        # ================= Graph =================
+        df = pd.DataFrame(feeds)
+        df["created_at"] = pd.to_datetime(df["created_at"])
+
+        df = df.rename(columns={
+            "field1": "GSR",
+            "field2": "Temperature",
+            "field3": "Humidity"
+        })
+
+        df[["GSR", "Temperature", "Humidity"]] = df[
+            ["GSR", "Temperature", "Humidity"]
+        ].astype(float)
+
+        st.subheader("📈 Recent Sensor Trends")
+        st.line_chart(df[["GSR", "Temperature", "Humidity"]])
+
+        st.caption(f"Last update: {ts}")
+
+    time.sleep(refresh_interval)
+
+# ================= Stop State =================
+if not st.session_state.running:
+    st.info("⏸ Dashboard stopped. Click Start to begin.")
